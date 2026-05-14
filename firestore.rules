@@ -1,0 +1,74 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Entity Specific Validations ---
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'email', 'createdAt'])
+        && data.keys().size() <= 6
+        && data.userId == request.auth.uid
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.email is string && data.email.size() <= 100
+        && data.createdAt == request.time;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['title', 'status', 'priority', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().size() <= 30
+        && data.title is string
+        && data.status in ['todo', 'in-progress', 'done']
+        && (data.ownerId == request.auth.uid || data.ownerId == 'guest_user')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /tasks/{taskId} {
+      allow read: if (isSignedIn() && resource.data.ownerId == request.auth.uid) || resource.data.ownerId == 'guest_user';
+      allow create: if ((isSignedIn() && incoming().ownerId == request.auth.uid) || incoming().ownerId == 'guest_user')
+        && isValidTask(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if (isSignedIn() || incoming().ownerId == 'guest_user')
+        && (existing().ownerId == request.auth.uid || existing().ownerId == 'guest_user' || existing().ownerId == null)
+        && (incoming().ownerId == request.auth.uid || incoming().ownerId == 'guest_user')
+        && (incoming().updatedAt is timestamp)
+        && (
+          incoming().diff(existing()).affectedKeys().hasAny(['title', 'description', 'status', 'priority', 'dueDate', 'updatedAt', 'estimatedMinutes', 'startedAt', 'completedAt'])
+        );
+      
+      allow delete: if (isSignedIn() && existing().ownerId == request.auth.uid) || existing().ownerId == 'guest_user';
+    }
+
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow write: if isOwner(userId) && isValidUser(incoming());
+    }
+  }
+}
